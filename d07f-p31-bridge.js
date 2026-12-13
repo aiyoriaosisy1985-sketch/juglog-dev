@@ -702,12 +702,15 @@ function p8RevealDialogField(){
  const target=document.activeElement;
  if(!createDialog.open||!createDialog.contains(target)||!target.matches('input,select,textarea'))return;
  const box=createDialog.getBoundingClientRect(),field=target.getBoundingClientRect();
- const vv=window.visualViewport;
- const top=Math.max(box.top+createDialog.clientTop,vv?.offsetTop??0)+12;
- const bottom=Math.min(box.top+createDialog.clientTop+createDialog.clientHeight,(vv?.offsetTop??0)+(vv?.height??window.innerHeight))-12;
- if(bottom<=top)return;
- if(field.bottom>bottom)createDialog.scrollTop+=field.bottom-bottom;
- else if(field.top<top)createDialog.scrollTop-=top-field.top;
+ const innerTop=box.top+createDialog.clientTop;
+ const innerBottom=innerTop+createDialog.clientHeight;
+ // DOM rectangles and the dialog's client area share the same coordinate space.
+ // Center a clipped field within the scrollport instead of stopping at its edge.
+ const margin=Math.min(56,Math.max(12,(createDialog.clientHeight-field.height)/4));
+ if(field.top<innerTop+margin||field.bottom>innerBottom-margin){
+  const delta=(field.top+field.bottom-innerTop-innerBottom)/2;
+  createDialog.scrollTop=Math.max(0,Math.min(createDialog.scrollHeight-createDialog.clientHeight,createDialog.scrollTop+delta));
+ }
 }
 function p8QueueDialogReveal(){
  if(p8DialogFrame)cancelAnimationFrame(p8DialogFrame);
