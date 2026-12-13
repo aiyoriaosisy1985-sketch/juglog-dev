@@ -1,6 +1,44 @@
 (()=>{'use strict';
 // P31 is an internal data engine only. Its legacy display overlay is removed.
 const frame=document.getElementById('p31-frame');
+
+ // Stage23 QA diagnostics: only read on explicit request; no polling or writes.
+ const stage25DeveloperDiagnostics=new URLSearchParams(window.location.search).get('diagnostics')!=='0';
+ const stage23UiSamples=new Map();
+ function stage23UiRecord(key,elapsed){
+  if(!Number.isFinite(elapsed)||elapsed<0||!key)return;
+  if(!stage23UiSamples.has(key)&&stage23UiSamples.size>=32)return;
+  const values=stage23UiSamples.get(key)||[];values.push(elapsed);if(values.length>100)values.shift();stage23UiSamples.set(key,values);
+ }
+ function stage23UiStats(){
+  return Array.from(stage23UiSamples,([type,values])=>{
+   const a=values.slice().sort((x,y)=>x-y),n=a.length;
+   return {type,n,median:Math.round((a[Math.floor((n-1)/2)]+a[Math.floor(n/2)])/2),p95:Math.round(a[Math.ceil(n*.95)-1]),max:Math.round(a[n-1])};
+  });
+ }
+ function stage23PerfReport(d){
+  if(!d||!['compact','full'].includes(d.mode))return '診断情報を取得できません。';
+  const fields=[['動作モード',d.mode==='compact'?'コンパクト':'全履歴'],['保持イベント数',d.heldEvents],['全イベント数',d.totalEvents],['実戦数',d.sessionCount],['全履歴再取得',d.full],['コンパクト更新',d.compact],['差分更新',d.append],['新規実戦軽量更新',d.creation],['更新合計',d.refreshes],['最終更新時間（ms）',d.lastMs],['最大更新時間（ms）',d.maxMs]];
+  const rows=fields.map(([k,v])=>k+'：'+(typeof v==='number'&&Number.isFinite(v)?v.toLocaleString('ja-JP'):typeof v==='string'?v:'—'));
+  rows.push('入力権限：'+(d.leaseReason||'権限あり（異常理由なし）'),'軽量読込安全停止：'+(d.readBlocked===true?'あり':d.readBlocked===false?'なし':'未取得'),'停止理由：'+(d.readBlockReason||'なし'));
+  const format=items=>items.length?items.map(x=>x.type+'：'+x.n+'回 / 中央 '+x.median+' / P95 '+x.p95+' / 最大 '+x.max).join('\n'):'未計測';
+  const labels={'list-unverified':'一覧の整合性未確認','position-changed':'保存位置の変化','scope-audit-unverified':'範囲監査情報未確認','detail-unverified':'実戦詳細の照合不一致','detail-read-error':'実戦詳細の取得失敗','compact-state-changed':'軽量更新中の状態変化','append-readback-unverified':'保存後の差分照合未成立','pending-or-journal':'未保存・未照合操作あり'};
+  const reasons=d.fallbackReasons?Object.entries(d.fallbackReasons).map(([k,n])=>(labels[k]||k)+'：'+n+'回').join('\n')||'なし':'未取得';
+  return rows.join('\n')+'\n\n全履歴再取得の理由\n'+reasons+'\n\n表側の操作時間（ms）\n'+format(stage23UiStats())+'\n\n内部保存時間（ms）\n'+format(Array.isArray(d.operations)?d.operations:[]);
+ }
+ function stage23InstallPerfPanel(){
+  const panel=document.getElementById('panel-settings');
+  if(!panel||document.getElementById('stage23-perf-panel'))return;
+  const section=document.createElement('section');section.id='stage23-perf-panel';section.className='section-card';
+  const h=document.createElement('h2');h.className='section-title';h.textContent='性能診断（工程23）';
+  const note=document.createElement('p');note.className='muted';note.textContent='検証用・読み取り専用。回数はアプリ再読み込みでリセットされます。更新時間は内部更新のみ。表側の操作時間は処理受付からロック解除・同期描画処理まで（確認待ち、画面の実描画は除外）。成功操作の直近100件を集計します。';
+  const btn=document.createElement('button');btn.type='button';btn.textContent='性能診断を表示・更新';
+  const report=document.createElement('pre');report.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6;margin:12px 0 0';report.setAttribute('role','status');report.setAttribute('aria-live','polite');report.textContent='未取得';
+  btn.addEventListener('click',()=>{try{report.textContent=stage23PerfReport(frame?.contentWindow?.__p8PerfApi?.snapshot());}catch(_e){report.textContent='診断情報を取得できません。';}});
+  section.append(h,note,btn,report);panel.append(section);
+ }
+ if(stage25DeveloperDiagnostics)stage23InstallPerfPanel();
+
 const status=document.getElementById('p31-connection');
 // UI confirmations must be owned by D07F, never triggered through hidden P31 buttons.
 const directRoles={grapeBtn:'grape',cherryBtn:'cherry'};
@@ -56,23 +94,25 @@ window.__d07fForegroundValid=epoch=>foregroundUnchanged(epoch);
 function hasJournal(){try{return !!frame.contentWindow?.__p8ReconcileApi?.journal().blocked;}catch(_e){return true;}}
 const directMessage=document.createElement('p');
 directMessage.id='p8-direct-status';directMessage.setAttribute('role','status');directMessage.setAttribute('aria-live','polite');
-directMessage.textContent='ぶどう・チェリーは保存処理に直接接続。';
+directMessage.textContent='';directMessage.hidden=true;
 document.querySelector('[data-p31="grapeBtn"]')?.closest('.button-grid')?.after(directMessage);
-function setDirectStatus(message){directMessage.textContent=message;const inline=document.getElementById('stage14-input-feedback');if(inline)inline.textContent=message;}
+function setDirectStatus(message){directMessage.textContent=message;directMessage.hidden=!message;const inline=document.getElementById('stage14-input-feedback');if(inline)inline.textContent=message;}
 function updateDirectButtons(){
  let ready=false;
  try{ready=!!frame.contentWindow?.__p8CountApi?.state().ready;}catch(_e){}
  let bonusState;try{bonusState=frame.contentWindow?.__p8CountApi?.bonusActions();}catch(_e){}
  const blocked=!ready||p8WriteBlocked()||!bonusState?.ready||!!bonusState.completion||bonusState.pendingCount>0;
- for(const id of ['p8-games-submit','p8-games','jgl15-keypad-open','p8-quick50','p8-quick100','p8-stage14-minus10']){
+ for(const id of ['p8-games-submit','p8-games','jgl15-keypad-open','p8-quick50','p8-stage14-minus10']){
   const el=document.getElementById(id);if(el)el.disabled=blocked;
  }
  for(const id of ['bbBtn','rbBtn']){const el=document.querySelector(`[data-p31="${id}"]`);if(el)el.disabled=blocked;}
  // Writer leases can become available after the history view was rendered.
  // Refresh the eligibility of visible correction buttons without resetting scroll.
  try{
-  const capability=frame.contentWindow?.__p8CorrectionApi?.entries();
-  document.querySelectorAll('.p8-correction-row button[data-stage14-sequence]').forEach(btn=>{
+  const correctionButtons=document.querySelectorAll('.p8-correction-row button[data-stage14-sequence]');
+  const historyVisible=stage23HistoryVisible()&&correctionButtons.length>0;
+  const capability=historyVisible?frame.contentWindow?.__p8CorrectionApi?.entries():null;
+  (historyVisible?correctionButtons:[]).forEach(btn=>{
    const entry=capability?.entries?.find(e=>String(e.sequence)===btn.dataset.stage14Sequence && e.action===btn.dataset.stage14Action);
    const eligible=!!capability?.ready&&!!entry?.eligible&&!p8WriteBlocked();
    btn.disabled=!eligible;btn.title=entry?.reason||(!capability?.ready?'保存権限の確認中です':'');
@@ -106,15 +146,15 @@ async function correctLastFruit(role){
  if(!foregroundUnchanged(epoch)||p8WriteBlocked()){
   setDirectStatus('操作状態が変わりました。保存状態を確認してください。');return;
  }
- directPending=true;updateDirectButtons();setDirectStatus(name+'の訂正を保存中…');
+ const perfStarted=performance.now(),perfKey='訂正'+role;let perfOK=false;directPending=true;updateDirectButtons();setDirectStatus(name+'の訂正を保存中…');
  try{
   let result;
   try{result=await api.apply(match.sequence,'cancel',snapshot.sessionId);}
   catch(_e){result={status:'unknown'};}
-  if(result?.status==='saved-and-refreshed')setDirectStatus(name+'を1回訂正しました。');
+  if(result?.status==='saved-and-refreshed'){perfOK=true;setDirectStatus(name+'を1回訂正しました。');}
   else if(result?.status==='rejected')setDirectStatus('訂正できませんでした：'+(result.reason||'対象を確認してください。'));
   else{directUncertain=true;setDirectStatus('保存結果が不明です。再操作せず、記録の照合を行ってください。');}
- }finally{directPending=false;updateDirectButtons();}
+ }finally{directPending=false;updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 }
 document.querySelectorAll('[data-fruit-minus]').forEach(btn=>btn.addEventListener('click',()=>{void correctLastFruit(btn.dataset.fruitMinus);}));
 
@@ -129,18 +169,18 @@ async function directCount(role){
  try{bonusState=api.bonusActions();}catch(_e){}
  if(!bonusState||!bonusState.ready){setDirectStatus('ボーナス状態を確認できません。保存はしていません。');return;}
  if(bonusState.completion||bonusState.pendingCount>0){await showIncompleteBonusWarning();return;}
- directPending=true;updateDirectButtons();setDirectStatus('保存処理中…');
+ const perfStarted=performance.now(),perfKey=role==='grape'?'ぶどう':'チェリー';let perfOK=false;directPending=true;updateDirectButtons();
  try{
    const result=await api.count(role);
-   if(result.status==='saved-and-refreshed'){
-     setDirectStatus(`${role==='grape'?'ぶどう':'チェリー'}を保存しました。`);sync();window.__stage12Flash?.(role);
+   if(result.status==='saved-and-refreshed'){perfOK=true;
+     setDirectStatus('');sync();window.__stage12Flash?.(role);
    } else if(result.status==='rejected'){
      setDirectStatus('入力は受け付けられませんでした。実戦画面の状態を確認してください。');
    } else {
      directUncertain=true;setDirectStatus('保存結果が確定できません。再タップせず、下の「保存データを確認」を使ってください。');
    }
  }catch(_e){directUncertain=true;setDirectStatus('保存結果不明。再入力せず、下の「保存データを確認」を使ってください。');}
- finally{directPending=false;updateDirectButtons();}
+ finally{directPending=false;updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 }
 // First D07F-native write flow. P31 still owns acceptance, persistence and replay.
 const bonusDialog=document.createElement('dialog');
@@ -185,7 +225,7 @@ function stage19SameInput(context){
  return stage19SameData(context)&&!!stage19ReadInput(true);
 }
 function stage19DiagnosticText(message,phase){
- return message+'［Fix1-Diag '+phase+' / '+stage19Diagnostic+'］';
+ return stage25DeveloperDiagnostics?message+'［Fix1-Diag '+phase+' / '+stage19Diagnostic+'］':message;
 }
 function stage19ShowDraft(){bonusDialog.querySelector('#stage19-award-games').textContent=stage19BonusDraft===null?'未設定':stage19BonusDraft+' G';}
 bonusDialog.querySelector('#stage19-award-games').addEventListener('click',()=>{
@@ -239,18 +279,18 @@ bonusDialog.querySelector('#p8-bonus-save').addEventListener('click',async()=>{
  const btn=bonusDialog.querySelector('#p8-bonus-save');
  const feedback=bonusDialog.querySelector('#p8-bonus-feedback');
  const type=bonusType, trigger=bonusDialog.querySelector('#p8-bonus-trigger').value;
- directPending=true;btn.disabled=true;updateDirectButtons();feedback.textContent='保存処理中…';
+ const perfStarted=performance.now(),perfKey=type+'当選';let perfOK=false;directPending=true;btn.disabled=true;updateDirectButtons();feedback.textContent='保存処理中…';
  try{
   const api=frame.contentWindow?.__p8CountApi;
   if(!api?.state().ready){feedback.textContent='入力権限がないため記録できません。';return;}
   if(typeof api.awardBonusAtGames!=='function'){feedback.textContent='工程19の保存機能に接続できません。保存していません。';return;}
   const result=await api.awardBonusAtGames(type,trigger,stage19BonusDraft,stage19BonusContext.measuredBoth,stage19BonusContext.current,stage19BonusContext.sessionId);
-  if(result.status==='saved-and-refreshed'){
-   bonusDialog.close();bonusType=null;setDirectStatus(type+'を保存しました。');sync();window.__stage12Flash?.(type);
+  if(result.status==='saved-and-refreshed'){perfOK=true;
+   bonusDialog.close();bonusType=null;setDirectStatus('');sync();window.__stage12Flash?.(type);
   }else if(result.status==='rejected'){feedback.textContent=result.reason||'操作を受け付けられませんでした。実戦状態を確認してください。';}
   else {directUncertain=true;feedback.textContent='保存結果を確認できません。再操作しないで保存照合を行ってください。';setDirectStatus(feedback.textContent);}
  }catch(_e){directUncertain=true;feedback.textContent='保存結果不明です。再操作しないでください。';setDirectStatus(feedback.textContent);}
- finally{directPending=false;btn.disabled=false;updateDirectButtons();}
+ finally{directPending=false;btn.disabled=false;updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 });
 bonusDialog.addEventListener('cancel',e=>{if(directPending)e.preventDefault();});
 bonusDialog.querySelector('form').addEventListener('submit',e=>{if(directPending)e.preventDefault();});
@@ -265,14 +305,14 @@ async function stage19FinishOrCancel(action){
  const epoch=foregroundEpoch;
  if(action==='cancel'&&!await v122Confirm(target.type+'当選を取り消しますか？\nゲーム数はそのまま保持します。'))return;
  if(!foregroundUnchanged(epoch)||p8WriteBlocked())return;
- directPending=true;updateDirectButtons();syncCompletion();setDirectStatus('保存処理中…');
+ const perfStarted=performance.now(),perfKey=action==='complete'?'ボーナス終了':'当選取消';let perfOK=false;directPending=true;updateDirectButtons();syncCompletion();setDirectStatus('保存処理中…');
  try{
   const result=await api.stage19FinishOrCancel(action,target);
-  if(result.status==='saved-and-refreshed'){setDirectStatus(action==='complete'?'ボーナス終了・0Gに戻しました。':'当選を取り消しました。ゲーム数は保持されています。');sync();}
+  if(result.status==='saved-and-refreshed'){perfOK=true;setDirectStatus(action==='complete'?'ボーナス終了・0Gに戻しました。':'当選を取り消しました。ゲーム数は保持されています。');sync();}
   else if(result.status==='rejected'){setDirectStatus(result.reason||'対象が変更されました。');sync();}
   else{directUncertain=true;setDirectStatus('保存結果が不明です。再操作せず保存記録を照合してください。');}
  }catch(_e){directUncertain=true;setDirectStatus('保存結果が不明です。再操作しないでください。');}
- finally{directPending=false;updateDirectButtons();syncCompletion();}
+ finally{directPending=false;updateDirectButtons();syncCompletion();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 }
 async function directBonusAction(action){
  if(action==='complete')return stage19FinishOrCancel('complete');
@@ -333,14 +373,14 @@ async function directUndo(){
  if(!foregroundUnchanged(confirmationEpoch)||p8WriteBlocked()){
   setDirectStatus('確認中に画面または保存状態が変わったためUndoは開始していません。再確認してください。');sync();return;
  }
- directPending=true;updateDirectButtons();setDirectStatus('Undo保存処理中…');
+ const perfStarted=performance.now(),perfKey='Undo';let perfOK=false;directPending=true;updateDirectButtons();setDirectStatus('Undo保存処理中…');
  try{
   const result=await api.undoLatest();
-  if(result.status==='saved-and-refreshed'){setDirectStatus('直前操作の取消を保存しました。');sync();}
+  if(result.status==='saved-and-refreshed'){perfOK=true;setDirectStatus('直前操作の取消を保存しました。');sync();}
   else if(result.status==='rejected'){setDirectStatus(result.reason||'操作状態が変わりました。Undoは実行していません。');sync();}
   else{directUncertain=true;setDirectStatus('Undoの保存結果が不明です。再実行せず保存記録を照合してください。');}
  }catch(_e){directUncertain=true;setDirectStatus('Undoの保存結果が不明です。再操作しないでください。');}
- finally{directPending=false;updateDirectButtons();}
+ finally{directPending=false;updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 }
 // Modal/confirmation operations are invoked only after the P31 pane is visibly opened.
 // The P31 native handlers own cancellation, dependency checks, and event persistence.
@@ -367,12 +407,16 @@ function navigateD07F(tab,focusId){
 // select the intended JSON and check P31's safeguards inside the visible pane.
 const dataToolStatus=document.getElementById('p8-tool-status');
 // Reuse P31's read-only integrity audit without showing any P31 UI.
-function showNativeAudit(){
+let stage23NativeAuditToken=0;
+async function showNativeAudit(){
+ const token=++stage23NativeAuditToken;
  const reportNode=document.getElementById('p8-tool-status');
  const api=frame.contentWindow?.__p8AuditApi;
  if(!api?.inspect){reportNode.textContent='整合性チェックを読み込めません。保存操作は行っていません。';return;}
  try{
-  const r=api.inspect();
+  reportNode.textContent='保存済み原本を確認しています…';
+  const r=await api.inspect();
+  if(token!==stage23NativeAuditToken||reportNode.textContent!=='保存済み原本を確認しています…')return;
   if(!r?.ok){reportNode.textContent='整合性チェックを実行できません。保存操作は行っていません。';return;}
   const summary=r.passed?'整合性チェック：問題なし':`整合性チェック：${r.issueCount}件の要確認事項`;
   reportNode.replaceChildren();
@@ -385,7 +429,7 @@ function showNativeAudit(){
    reportNode.append(line);
   }
   if(r.issueCount>30){const rest=document.createElement('p');rest.textContent=`ほか ${r.issueCount-30}件。原本JSONを保存して確認してください。`;reportNode.append(rest);}
- }catch(_e){reportNode.textContent='整合性チェックの結果を表示できません。保存操作は行っていません。';}
+ }catch(_e){if(token===stage23NativeAuditToken&&reportNode.textContent==='保存済み原本を確認しています…')reportNode.textContent='整合性チェックの結果を表示できません。保存操作は行っていません。';}
 }
 function showDataTool(button){
  dataToolStatus.textContent='この操作は現在の画面から直接実行できません。保存内容は変更していません。';
@@ -399,7 +443,7 @@ window.__d07fConfirmRestore=request=>new Promise(resolve=>{
  const approve=document.getElementById('d07f-restore-approve');
  const cancel=document.getElementById('d07f-restore-cancel');
  if(!description||!approve||!cancel){resolve(false);return;}
- description.textContent=`検証済み「${request.filename}」のイベント ${request.eventCount} 件を復元しますか？`;
+ description.textContent=request.individual?`「${request.filename}」の実戦記録を追加しますか？\n現在保存されている実戦記録は、そのまま残ります。`:`「${request.filename}」の全実戦記録を復元しますか？\n実戦記録がない場合のみ復元できます。`;
  const epoch=foregroundEpoch;
  let settled=false;
  function finish(approved){
@@ -473,10 +517,11 @@ async function withBackupApi(fn,{restore=false}={}){
 directBackupFile.addEventListener('change',()=>withBackupApi(async api=>{
  const file=directBackupFile.files?.[0];if(!file)return;
  const result=await api.validate(file);
- dataToolStatus.textContent=result.ok?`構造検証OK：${result.sessionCount}実戦／${result.eventCount}イベント。復元は空のDB限定です。`: `検証失敗：${result.reason}`;
+ dataToolStatus.textContent=result.ok?`ファイルの確認完了：実戦${result.sessionCount}件／記録${result.eventCount}件。${result.individual?"現在の実戦記録を残したまま追加できます。":"実戦記録がない場合のみ復元できます。"}`: `検証失敗：${result.reason}`;
 }));
 directRestoreBtn.addEventListener('click',()=>withBackupApi(async api=>{
- const result=await api.restore();
+ dataToolStatus.textContent='復元準備中…';
+ const result=await api.restore(message=>{if(typeof message==='string')dataToolStatus.textContent=message;});
  // Reject an unknown API contract safely instead of accepting a string.
  if(!result||typeof result.message!=='string'||typeof result.requiresVerification!=='boolean'){
   dataToolStatus.dataset.p8RestoreNeedsVerification='true';
@@ -485,11 +530,23 @@ directRestoreBtn.addEventListener('click',()=>withBackupApi(async api=>{
  dataToolStatus.dataset.p8RestoreNeedsVerification=String(result.requiresVerification);
  dataToolStatus.textContent=result.message;
 },{restore:true}));
+// Compressed files need a fresh visible user gesture after async compression on iOS.
+let stage23PreparedUrl=null;
+function stage23ShowBackupResult(result){
+ if(stage23PreparedUrl){URL.revokeObjectURL(stage23PreparedUrl);stage23PreparedUrl=null;}
+ if(typeof result==='string'){dataToolStatus.textContent=result;return;}
+ if(!result?.blob||typeof result.filename!=='string')throw Error('保存ファイルを作成できませんでした');
+ const url=URL.createObjectURL(result.blob);stage23PreparedUrl=url;
+ dataToolStatus.textContent='圧縮完了。下のリンクを押して保存してください。';
+ const a=document.createElement('a');a.href=url;a.download=result.filename;a.textContent='圧縮ファイルを保存する';a.style.cssText='display:block;padding:14px;margin-top:8px;border:1px solid currentColor;border-radius:8px;text-align:center;font-weight:bold;';dataToolStatus.append(a);
+}
 document.querySelectorAll('[data-p8-tool]').forEach(button=>button.addEventListener('click',()=>{
  if(button.dataset.p8Tool==='auditSummary'){
   showNativeAudit();
+ }else if(button.dataset.p8Tool==='exportSessionBtn'){
+  withBackupApi(async api=>{if(typeof api.exportSession!=='function')throw Error('個別バックアップ機能を読み込めません。再読み込みしてください');dataToolStatus.textContent='ファイルを作成しています…';stage23ShowBackupResult(await api.exportSession(document.getElementById('p8-backup-compressed')?.checked===true));});
  }else if(button.dataset.p8Tool==='exportBtn'){
-  withBackupApi(async api=>{dataToolStatus.textContent=await api.export();});
+  withBackupApi(async api=>{dataToolStatus.textContent='ファイルを作成しています…';stage23ShowBackupResult(await api.export(document.getElementById('p8-backup-compressed')?.checked===true));});
  }else if(button.dataset.p8Tool==='importFile'){
   directBackupFile.click();
  }else if(button.dataset.p8Tool==='restoreBtn'){
@@ -500,16 +557,21 @@ document.querySelectorAll('[data-p8-tool]').forEach(button=>button.addEventListe
 }));
 // D07F session management uses P31's committed event writer; never synthetic clicks.
 const sessionSelect=document.getElementById('p8-session-select');
+let stage23SessionOptionsSignature=null;
 function populateSessionSelect(){
  try{
   const state=frame.contentWindow?.__p8SessionApi?.state();if(!state)return;
   const keep=sessionSelect.value;
   const pendingChoice=!!sessionSelect.dataset.userChoice && state.sessions.some(x=>x.id===keep);
+  const optionsSignature=JSON.stringify(state.sessions.map(x=>[x.id,x.date,x.store,x.number,x.status]));
+  if(optionsSignature!==stage23SessionOptionsSignature){
   sessionSelect.replaceChildren();
   for(const item of state.sessions){
    const option=document.createElement('option');option.value=item.id;
    option.textContent=`${item.date}｜${item.store}｜${item.number?item.number+'番台':'台番号未登録'}（${({ACTIVE:'実戦中',PAUSED:'一時中断中',CLOSED_PENDING:'実戦終了（確認待ち）',CLOSED_CONFIRMED:'実戦終了',CLOSED:'実戦終了'})[item.status]||item.status}）`;
    sessionSelect.append(option);
+  }
+  stage23SessionOptionsSignature=optionsSignature;
   }
   // P31 owns the active session. Never override its selection with a stale DOM value.
   if(pendingChoice)sessionSelect.value=keep;
@@ -530,13 +592,13 @@ async function directSessionTransition(action){
  const confirmationEpoch=foregroundEpoch;
  if(!await v122Confirm(message))return;
  if(!foregroundUnchanged(confirmationEpoch)||p8WriteBlocked()){sessionStatusEl.textContent='確認中に画面または保存状態が変わりました。操作は開始していません。';return;}
- directPending=true;populateSessionSelect();sessionStatusEl.textContent='保存処理中…';
+ const perfStarted=performance.now(),perfKey='実戦'+action;let perfOK=false;directPending=true;populateSessionSelect();sessionStatusEl.textContent='保存処理中…';
  try{const result=await api.transition(action);
-  if(result.status==='saved-and-refreshed'){sessionStatusEl.textContent='実戦状態を保存しました。';sync();}
+  if(result.status==='saved-and-refreshed'){perfOK=true;sessionStatusEl.textContent='実戦状態を保存しました。';sync();}
   else if(result.status==='rejected')sessionStatusEl.textContent='状態が変更されたため操作できません。';
   else{directUncertain=true;sessionStatusEl.textContent='保存結果が不明です。再操作しないでください。';}
  }catch(_e){directUncertain=true;sessionStatusEl.textContent='保存結果が不明です。再操作しないでください。';}
- finally{directPending=false;populateSessionSelect();updateDirectButtons();}
+ finally{directPending=false;populateSessionSelect();updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 }
 // Stage 11: Reuse the existing hall observation form in a modal.
 // Only the presentation moves; the P31 ledger/save API and form handler remain unchanged.
@@ -605,7 +667,7 @@ if(hallSection&&hallForm){
 
 // D07F native session creation. Validation and commit remain P31-owned.
 const createDialog=document.createElement('dialog');createDialog.id='p8-create-dialog';
-createDialog.innerHTML=`<form method="dialog" class="p8-bonus-form"><h2>新規実戦</h2><label>日付<input id="p8-create-date" type="date" required></label><label>店舗<input id="p8-create-store" maxlength="120" required></label><label>機種<select id="p8-create-machine"><option value="マイジャグラーV">マイジャグラーV</option><option value="マイジャグラーVI">マイジャグラーVI</option><option value="ネオアイムジャグラーEX">ネオアイムジャグラーEX</option><option value="ファンキージャグラー2">ファンキージャグラー2</option><option value="ゴーゴージャグラー3">ゴーゴージャグラー3</option><option value="ミスタージャグラー">ミスタージャグラー</option><option value="ウルトラミラクルジャグラー">ウルトラミラクルジャグラー</option><option value="ジャグラーガールズSS">ジャグラーガールズSS</option><option value="ハッピージャグラーVⅢ">ハッピージャグラーVⅢ</option><option value="other">その他（手入力）</option></select></label><label id="p8-create-machine-other-wrap" hidden>新しい機種名<input id="p8-create-machine-other" maxlength="120" placeholder="機種名を入力"></label><label>台番号<input id="p8-create-number" inputmode="numeric" maxlength="30" placeholder="未入力でも可"></label><label class="p8-measure-default"><input id="p8-create-measured" type="checkbox">この実戦では追加した全Gの小役を実測する（途中変更可）</label><div class="p8-bonus-actions"><button value="cancel" type="button" data-p8-cancel>キャンセル</button><button type="button" id="p8-create-save">作成する</button></div><p id="p8-create-feedback" role="status" aria-live="polite"></p></form>`;
+createDialog.innerHTML=`<form method="dialog" class="p8-bonus-form"><h2>新規実戦</h2><label>日付<input id="p8-create-date" type="date" required></label><label>店舗<input id="p8-create-store" maxlength="120" required></label><label>機種<select id="p8-create-machine"><option value="マイジャグラーVI">マイジャグラーVI</option><option value="マイジャグラーV">マイジャグラーV</option><option value="ネオアイムジャグラーEX">ネオアイムジャグラーEX</option><option value="ファンキージャグラー2">ファンキージャグラー2</option><option value="ゴーゴージャグラー3">ゴーゴージャグラー3</option><option value="ミスタージャグラー">ミスタージャグラー</option><option value="ウルトラミラクルジャグラー">ウルトラミラクルジャグラー</option><option value="ジャグラーガールズSS">ジャグラーガールズSS</option><option value="ハッピージャグラーVⅢ">ハッピージャグラーVⅢ</option><option value="other">その他（手入力）</option></select></label><label id="p8-create-machine-other-wrap" hidden>新しい機種名<input id="p8-create-machine-other" maxlength="120" placeholder="機種名を入力"></label><label>台番号<input id="p8-create-number" inputmode="numeric" maxlength="30" placeholder="未入力でも可"></label><label class="p8-measure-default"><input id="p8-create-measured" type="checkbox">この実戦では追加した全Gの小役を実測する（途中変更可）</label><div class="p8-bonus-actions"><button value="cancel" type="button" data-p8-cancel>キャンセル</button><button type="button" id="p8-create-save">作成する</button></div><p id="p8-create-feedback" role="status" aria-live="polite"></p></form>`;
 document.body.append(createDialog);
 createDialog.querySelector('#p8-create-machine').addEventListener('change',e=>{createDialog.querySelector('#p8-create-machine-other-wrap').hidden=e.target.value!=='other';});
 createDialog.querySelector('[data-p8-cancel]').addEventListener('click',()=>{if(!directPending)createDialog.close('cancel');});
@@ -615,7 +677,7 @@ document.getElementById('p8-create-session')?.addEventListener('click',()=>{
  if(!api?.state().ready){sessionStatusEl.textContent='入力権限と保存状態を確認してください。';return;}
  const local=new Date();const yyyy=local.getFullYear(),mm=String(local.getMonth()+1).padStart(2,'0'),dd=String(local.getDate()).padStart(2,'0');
  document.getElementById('p8-create-date').value=`${yyyy}-${mm}-${dd}`;
- document.getElementById('p8-create-feedback').textContent='';document.getElementById('p8-create-measured').checked=false;createDialog.showModal();p8UpdateDialogViewport();
+ document.getElementById('p8-create-feedback').textContent='';document.getElementById('p8-create-measured').checked=false;document.getElementById('p8-create-machine').value='マイジャグラーVI';document.getElementById('p8-create-machine-other-wrap').hidden=true;createDialog.showModal();p8UpdateDialogViewport();
 });
 createDialog.querySelector('#p8-create-save').addEventListener('click',async()=>{
  if(p8WriteBlocked())return;
@@ -623,14 +685,14 @@ createDialog.querySelector('#p8-create-save').addEventListener('click',async()=>
  const input={date:get('p8-create-date'),store:get('p8-create-store'),machine:get('p8-create-machine')==='other'?get('p8-create-machine-other'):get('p8-create-machine'),number:get('p8-create-number')};
  const feedback=document.getElementById('p8-create-feedback');
  if(!input.date||!input.store||!input.machine){feedback.textContent='日付・店舗・機種を入力してください。';return;}
- const button=createDialog.querySelector('#p8-create-save');directPending=true;button.disabled=true;feedback.textContent='保存しています…';updateDirectButtons();
+ const button=createDialog.querySelector('#p8-create-save');const perfStarted=performance.now(),perfKey='新規実戦';let perfOK=false;directPending=true;button.disabled=true;feedback.textContent='保存しています…';updateDirectButtons();
  try{
   const result=await frame.contentWindow?.__p8SessionApi?.create(input);
-  if(result?.status==='saved-and-refreshed'){const id=frame.contentWindow?.__p8SessionApi?.state()?.selectedId; if(id){setMeasuredPreference(id,document.getElementById('p8-create-measured').checked);lastMeasuredSession=null;restoreMeasuredPreference();}createDialog.close();sessionStatusEl.textContent='新規実戦を保存しました。ホール累計は任意です。';sync();requestAnimationFrame(()=>{document.getElementById('p8-hall-status').textContent='着席時のホール累計を入力できます。分からない場合はスキップしてください。';window.__p8OpenHallDialog?.(true);});}
+  if(result?.status==='saved-and-refreshed'){perfOK=true;const id=frame.contentWindow?.__p8SessionApi?.state()?.selectedId; if(id){setMeasuredPreference(id,document.getElementById('p8-create-measured').checked);lastMeasuredSession=null;restoreMeasuredPreference();}createDialog.close();sessionStatusEl.textContent='新規実戦を保存しました。ホール累計は任意です。';sync();requestAnimationFrame(()=>{document.getElementById('p8-hall-status').textContent='着席時のホール累計を入力できます。分からない場合はスキップしてください。';window.__p8OpenHallDialog?.(true);});}
   else if(result?.status==='rejected'){feedback.textContent=result.reason||'入力または権限を確認してください。';}
   else{directUncertain=true;feedback.textContent='保存結果が不明です。再作成せず保存記録を照合してください。';sessionStatusEl.textContent=feedback.textContent;}
  }catch(_e){directUncertain=true;feedback.textContent='保存結果が不明です。再作成しないでください。';sessionStatusEl.textContent=feedback.textContent;}
- finally{directPending=false;button.disabled=false;populateSessionSelect();updateDirectButtons();}
+ finally{directPending=false;button.disabled=false;populateSessionSelect();updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 });
 createDialog.addEventListener('cancel',e=>{if(directPending)e.preventDefault();});
 createDialog.addEventListener('close',()=>{document.activeElement?.blur?.();});
@@ -672,14 +734,15 @@ p8UpdateDialogViewport();
 createDialog.querySelector('form').addEventListener('submit',e=>{if(directPending)e.preventDefault();});
 document.querySelectorAll('[data-p8-session-action]').forEach(btn=>btn.addEventListener('click',()=>void directSessionTransition(btn.dataset.p8SessionAction)));
 sessionSelect.addEventListener('change',()=>{sessionSelect.dataset.userChoice='true';});
-document.getElementById('p8-session-switch-btn')?.addEventListener('click',()=>{
+document.getElementById('p8-session-switch-btn')?.addEventListener('click',async()=>{
  if(p8WriteBlocked()){sessionStatusEl.textContent='未照合の保存状態があります。';return;}
- const result=frame.contentWindow?.__p8SessionApi?.select(sessionSelect.value);
- if(result?.status==='selected'){delete sessionSelect.dataset.userChoice;sessionStatusEl.textContent='選択した実戦を開きました。';populateSessionSelect();sync();}
+ const perfStarted=performance.now();
+ const result=await frame.contentWindow?.__p8SessionApi?.select(sessionSelect.value);
+ if(result?.status==='selected'){delete sessionSelect.dataset.userChoice;sessionStatusEl.textContent='選択した実戦を開きました。';populateSessionSelect();sync();stage23UiRecord('実戦切り替え',performance.now()-perfStarted);}
  else sessionStatusEl.textContent='実戦を切り替えられません。保存状態を確認してください。';
 });
 frame.addEventListener('load',populateSessionSelect);
-setInterval(populateSessionSelect,3000);
+setInterval(()=>{if(!document.hidden)populateSessionSelect();},3000);
 document.querySelectorAll('[data-p8-native-action]').forEach(btn=>btn.addEventListener('click',()=>setDirectStatus('この操作は現在の画面から利用できません。記録は変更していません。')));
 document.querySelectorAll('[data-p8-native-nav]').forEach(btn=>btn.addEventListener('click',()=>navigateD07F(btn.dataset.p8NativeNav==='historyRows'?'history':'play')));
 document.querySelectorAll('[data-p31]').forEach(button=>button.addEventListener('click',()=>{
@@ -715,15 +778,15 @@ async function directGames(change=null,stage19Entry=null){
  if(bonusState.completion||bonusState.pendingCount>0){
    await showIncompleteBonusWarning();return;
  }
- directPending=true;updateDirectButtons();setDirectStatus('現在Gを保存しています…');
+ const perfStarted=performance.now(),perfKey=change===50?'+50G':change===-10?'-10G':'G直接入力';let perfOK=false;directPending=true;updateDirectButtons();setDirectStatus('');
  try{
    const result=await api.setCurrentGames(target,document.getElementById('p8-measured').checked);
-   if(result.status==='saved-and-refreshed'){
-     field.value='';setDirectStatus('現在G '+target+'G を保存しました。');sync();
+   if(result.status==='saved-and-refreshed'){perfOK=true;
+     field.value='';setDirectStatus(change===-10?'現在G '+target+'G に訂正しました。':'');sync();
    }else if(result.status==='rejected')setDirectStatus(result.reason||'入力できません。実戦状態を確認してください。');
    else{directUncertain=true;setDirectStatus('保存結果が不明です。再入力せず「保存データを確認」を使ってください。');}
  }catch(_e){directUncertain=true;setDirectStatus('保存結果が不明です。再入力せず保存記録を照合してください。');}
- finally{directPending=false;updateDirectButtons();}
+ finally{directPending=false;updateDirectButtons();if(perfOK)stage23UiRecord(perfKey,performance.now()-perfStarted);}
 }
 // Normal keypad uses the same existing save gate and current-G API as the direct input button.
 window.__stage19NormalKeypad=Object.freeze({
@@ -732,11 +795,11 @@ window.__stage19NormalKeypad=Object.freeze({
 });
 document.getElementById('p8-games-submit').addEventListener('click',()=>void directGames());
 document.getElementById('p8-games').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('p8-games').blur();void directGames();}});
-for(const [id,n] of [['p8-quick50',50],['p8-quick100',100],['p8-stage14-minus10',-10]])document.getElementById(id)?.addEventListener('click',()=>void directGames(n));
+for(const [id,n] of [['p8-quick50',50],['p8-stage14-minus10',-10]])document.getElementById(id)?.addEventListener('click',()=>void directGames(n));
 // Stage14 Candidate3: hide the legacy -50G shortcut; retain P31 cancellation API for historical records.
 // UI preference only; never retroactively changes any GAMES_RECORDED event or inference denominator.
 const measuredEl=document.getElementById('p8-measured');
-const measuredPrefix='juglog_stage19_test_20261126_measure_session_v1:';
+const measuredPrefix='juglog_dev_stage23_isolated_20261202_measure_session_v1:';
 let lastMeasuredSession=null;
 function currentMeasuredSession(){try{return frame.contentWindow?.__p8SessionApi?.state()?.selectedId||null;}catch{return null;}}
 function setMeasuredPreference(id,checked){try{localStorage.setItem(measuredPrefix+id,checked?'true':'false');}catch{}}
@@ -878,8 +941,21 @@ function syncCompletion(){
 
 const map={totalG:'live-total',personalG:'live-personal',currentG:'live-current',bbN:'live-bb',rbN:'live-rb',grapeN:'live-grape',cherryN:'live-cherry',hallBBRate:'live-bb-rate',hallRBRate:'live-rb-rate',hallCombinedRate:'live-combined-rate',grapeRate:'live-grape-rate',cherryRate:'live-cherry-rate',hallProbBase:'live-prob-base'};
 const missing=id=>id==='live-prob-base'?'観測待ち':'—';
+function stage24RenderHall(info){
+ const ok=info?.ok===true;
+ const rate=n=>ok&&info.games>0&&n>0?'1/'+(info.games/n).toFixed(2):'—';
+ const set=(id,value)=>{const el=document.getElementById(id);if(el&&el.textContent!==value)el.textContent=value;};
+ set('stage24-hall-base',ok?(info.pending?'観測＋本人記録・保留'+info.pending+'件を除外':'観測＋本人記録'):(info?.reason||'ホール累計未入力'));
+ set('stage24-hall-g',ok?info.games.toLocaleString()+'G':'—');
+ set('stage24-hall-bb',ok?info.bb+'回':'—');
+ set('stage24-hall-rb',ok?info.rb+'回':'—');
+ set('stage24-hall-combined',ok?(info.bb+info.rb)+'回':'—');
+ set('stage24-hall-bb-rate',rate(info?.bb));
+ set('stage24-hall-rb-rate',rate(info?.rb));
+ set('stage24-hall-combined-rate',rate(ok?info.bb+info.rb:0));
+}
 let lastSignature='';
-function clear(){for(const target of Object.values(map)){document.getElementById(target).textContent=missing(target);}lastSignature='';}
+function clear(){for(const target of Object.values(map)){document.getElementById(target).textContent=missing(target);}stage24RenderHall(null);for(const id of ['stage24-bb-key-rate','stage24-rb-key-rate'])document.getElementById(id).textContent='—';lastSignature='';}
 
 function sync(){restoreMeasuredPreference();syncBonusState();syncCompletion();try{
 const doc=frame.contentDocument;if(!doc||doc.readyState!=='complete'){clear();return;}
@@ -913,24 +989,28 @@ if(signature!==lastSignature){
 // Stage12: primary rates are personal-session rates, independent of hall observations.
 // Never use hall totals or measured-role denominator for bonus probabilities.
 try{
- const view=frame.contentWindow?.__p8ViewsApi?.snapshot();
- const sess=view?.ok?view.session:null;
+ const api=frame.contentWindow?.__p8ViewsApi;
+ const sess=typeof api?.personalSummary==='function'?api.personalSummary():(()=>{const view=api?.snapshot();return view?.ok?view.session:null;})();
  if(sess){
   const g=Number(sess.personalG),bb=Number(sess.bb),rb=Number(sess.rb);
   const format=(n)=>Number.isFinite(g)&&g>0&&Number.isFinite(n)&&n>0?'1/'+(g/n).toFixed(2):'—';
   document.getElementById('live-bb-rate').textContent=format(bb);
+  document.getElementById('stage24-bb-key-rate').textContent=format(bb);
   document.getElementById('live-rb-rate').textContent=format(rb);
+  document.getElementById('stage24-rb-key-rate').textContent=format(rb);
   document.getElementById('live-combined-rate').textContent=format(bb+rb);
   document.getElementById('live-prob-base').textContent='本人記録';
  }
 }catch(_e){/* Keep the prior placeholders when the projection is unavailable. */}
+try{stage24RenderHall(frame.contentWindow?.__p8ViewsApi?.hallSummary?.());}catch(_e){stage24RenderHall({reason:'台全体情報を確認できません'});}
 const capability=frame.contentWindow?.__p8CountApi?.state();
 if(directUncertain||hasJournal()){
  status.textContent='保存照合が必要です。記録の重複を避けるため入力停止中。';
 }else if(directPending){
  status.textContent='保存処理中。ほかの操作はできません。';
 }else if(!capability?.writer){
- status.textContent='現在は閲覧のみ可能です。実戦の入力状態を確認してください。';
+ const diagnosis=frame.contentWindow?.__p8PerfApi?.snapshot();
+ status.textContent='現在は閲覧のみ可能です。'+(diagnosis?.leaseReason||'実戦の入力状態を確認してください。');
 }else if(capability?.pending>0||capability?.busy){
  status.textContent='未完了の保存操作があります。保存状態を確認してください。';
 }else if(capability?.ready){
@@ -943,8 +1023,16 @@ if(directUncertain||hasJournal()){
 // Read-only tab projections. No direct IndexedDB access and no inferred payout/setting values.
 const esc=v=>String(v??'—').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 let lastViewSignature='';
+let stage23LastViewApi=null,stage23LastViewRevision=null;
+function stage23ShouldSkipSnapshot(api,revision,signature){return !!revision&&api===stage23LastViewApi&&revision===stage23LastViewRevision&&!!signature&&signature!=='NONE';}
 let historyDetailId=null;
-function renderSessionHistory(){
+let stage23HistoryRequestToken=0;
+let stage23HistoryDirty=true;
+function stage23HistoryVisible(){const panel=document.getElementById('panel-history');return !!panel&&!panel.hidden&&!document.hidden;}
+async function renderSessionHistory(){
+ const token=++stage23HistoryRequestToken;
+ if(!stage23HistoryVisible()){stage23HistoryDirty=true;return;}
+ stage23HistoryDirty=false;
  const container=document.getElementById('p8-history-content');if(!container)return;
  let api;try{api=frame.contentWindow?.__p8ViewsApi;}catch(_e){}
  if(!api?.listSessions||!api?.snapshotFor){container.textContent='実戦一覧を取得できません。保存機能の接続を確認してください。';return;}
@@ -953,7 +1041,9 @@ function renderSessionHistory(){
  sessions.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(a.id).localeCompare(String(b.id)));
  if(historyDetailId&&!sessions.some(s=>s.id===historyDetailId))historyDetailId=null;
  const chosen=sessions.find(s=>s.id===historyDetailId)||sessions.find(s=>s.isActive)||sessions[0];
- const detail=api.snapshotFor(chosen.id);
+ let detail;
+ try{detail=await api.snapshotFor(chosen.id);}catch(_e){detail={ok:false};}
+ if(token!==stage23HistoryRequestToken||api!==frame.contentWindow?.__p8ViewsApi||!stage23HistoryVisible()){stage23HistoryDirty=true;return;}
  const heading=document.createElement('p');heading.textContent=`保存済み実戦 ${sessions.length}件・選択した実戦の訂正反映済みイベント`;
  const list=document.createElement('div');list.className='p8-history-sessions';
  const historySessionsToggle=document.createElement('button');historySessionsToggle.type='button';historySessionsToggle.className='stage14-history-sessions-toggle';
@@ -987,7 +1077,7 @@ function renderSessionHistory(){
    if(!foregroundUnchanged(confirmationEpoch)||p8WriteBlocked()){advice.textContent='保存状態が変わりました。切り替えを中止しました。';return;}
    // Switching the active session is a selection operation, not an event write.
    // P31 retains ownership of the verified selection rules.
-   const result=api.select(chosen.id);
+   const result=await api.select(chosen.id);
    if(result?.status==='selected'){
      historyDetailId=chosen.id;lastViewSignature='';sync();renderSessionHistory();
      sessionStatusEl.textContent='操作対象を切り替えました。';
@@ -1071,17 +1161,38 @@ function renderSessionHistory(){
  container.replaceChildren(heading,list,...(sessions.length>3?[historySessionsToggle]:[]),actions,corrections,detailTitle,info,...(collapsed?[eventToggle]:[]),ol);
 }
 
+let stage23DataTabKey='';
+function stage23VisibleDataTab(){
+ if(document.hidden)return '';
+ for(const key of ['guess','graph','history']){
+  const panel=document.getElementById('panel-'+key);
+  if(panel&&!panel.hidden)return key;
+ }
+ return '';
+}
 function syncDataTabs(){
+ const tab=stage23VisibleDataTab();
+ if(!tab){stage23DataTabKey='';stage23HistoryDirty=true;return;}
+ if(tab!==stage23DataTabKey){stage23DataTabKey=tab;lastViewSignature='';}
+ if(tab==='history'){
+  const api=frame.contentWindow?.__p8ViewsApi,revision=api?.revision?.();
+  if(stage23HistoryDirty||api!==stage23LastViewApi||revision!==stage23LastViewRevision){
+   stage23LastViewApi=api;stage23LastViewRevision=revision;
+   void renderSessionHistory();
+  }
+  return;
+ }
  const guess=document.getElementById('p8-guess-summary'),graph=document.getElementById('p8-graph-content'),history=document.getElementById('p8-history-content');
  if(!guess||!graph||!history)return;
- let snapshot;try{snapshot=frame.contentWindow?.__p8ViewsApi?.snapshot();}catch(_e){}
+ let api,revision,snapshot;try{api=frame.contentWindow?.__p8ViewsApi;revision=api?.revision?.();if(stage23ShouldSkipSnapshot(api,revision,lastViewSignature)){if(stage23HistoryDirty&&stage23HistoryVisible())void renderSessionHistory();return;}snapshot=api?.snapshot();}catch(_e){}
  if(!snapshot?.ok){
   if(lastViewSignature!=='NONE'){guess.textContent=graph.textContent=history.textContent='実戦が選択されていません。台一覧から実戦を選択してください。';lastViewSignature='NONE';}
   renderSessionHistory();
   return;
  }
- const signature=JSON.stringify(snapshot);if(signature===lastViewSignature)return;lastViewSignature=signature;
+ const signature=JSON.stringify(snapshot);if(signature===lastViewSignature){if(api!==stage23LastViewApi||revision!==stage23LastViewRevision)renderSessionHistory();stage23LastViewApi=api;stage23LastViewRevision=revision;return;}
  const s=snapshot.session,ev=snapshot.events;
+ if(tab==='guess'){
  const rate=(count)=>s.personalG>0&&!s.hasUnmeasuredG&&s.measuredG===s.personalG&&count>0?'1/'+(s.measuredG/count).toFixed(2):'—';
  guess.innerHTML=`<p class="p8-provenance">データ元：選択中の実戦／確定記録</p><div class="p8-data-grid"><div>本人G<strong>${esc(s.personalG)}</strong></div><div>BB / RB<strong>${esc(s.bb)} / ${esc(s.rb)}</strong></div><div>ぶどう<strong>${esc(s.grape)}　${esc(rate(s.grape))}</strong></div><div>チェリー<strong>${esc(s.cherry)}　${esc(rate(s.cherry))}</strong></div></div><p>小役実測G：${esc(s.measuredG)} ／ 本人G：${esc(s.personalG)}</p><p>小役確率：${s.hasUnmeasuredG||s.measuredG!==s.personalG?'全ゲーム実測条件を満たさないため未算出':'全ゲーム実測時のみ算出'}</p><p class="p8-provenance">BB・RB限定の参考推測と、小役を含む暫定参考推測は別々に表示します。ぶどうは全ゲーム実測などの条件を満たす場合のみ使用し、チェリーは選択時のみ総合参考推測に使用します。</p>`;
 
@@ -1125,7 +1236,7 @@ function syncDataTabs(){
  const cherryDerived=window.JGLStage13CherryAuto?.derive(ev,{cherry:s.cherry,grape:s.grape,
    measuredG:s.measuredG,measuredComplete});
  const cherryAvailable=cherryRefAvailable && cherryDerived?.ok===true;
- const prefKey='juglog_stage19_test_20261126_cherry_option_fix2_v1:'+encodeURIComponent(s.id);
+ const prefKey='juglog_dev_stage23_isolated_20261202_cherry_option_fix2_v1:'+encodeURIComponent(s.id);
  let remembered=false;try{remembered=window.localStorage.getItem(prefKey)==='true';}catch(_e){}
  const cherryWanted=cherryAvailable && remembered;
  const combined=window.JGLStage13Estimator?.estimate({machine:stage13Machine,...bonusScope,
@@ -1158,7 +1269,9 @@ function syncDataTabs(){
   if(combined?.ok){guess.append(section);}else{guess.append(guessSection);}
  }
 
+ }
  // Legacy personal-only estimate intentionally omitted from the normal view; underlying data remains unchanged.
+ if(tab==='graph'){
 
  // Use the same confirmed-bonus rule as the P31 projection. A pending award
  // is counted only if its BONUS_REVIEW_CONFIRMED event is effective.
@@ -1178,11 +1291,24 @@ function syncDataTabs(){
   const line=(k)=>'0,'+height+' '+steps.map((p,i)=>`${Math.round(offset+(i+1)*step)},${Math.round(height-p[k]/max*(height-18))}`).join(' ');
   graph.innerHTML=`<div class="p8-data-grid"><div>BB<strong>${bb}</strong></div><div>RB<strong>${rb}</strong></div></div><svg role="img" aria-label="確定済み当選イベント順の累積BBとRB" viewBox="0 0 320 150" width="100%" height="160" preserveAspectRatio="xMidYMid meet"><polyline fill="none" stroke="#ff7296" stroke-width="3" points="${line('bb')}"/><polyline fill="none" stroke="#73c9ff" stroke-width="3" points="${line('rb')}"/></svg><p>ピンク：BB ／ 水色：RB ／ 確定${steps.length}件${pending?' ／ 保留'+pending+'件除外':''}</p>`;
  }
- const labels={SESSION_CREATED:'実戦開始',SEGMENT_STARTED:'区間開始',GAMES_RECORDED:'G数追加',GRAPE_COUNTED:'ぶどう',CHERRY_COUNTED:'チェリー',BONUS_AWARDED:'ボーナス当選',BONUS_COMPLETED:'ボーナス終了',HALL_SNAPSHOT_RECORDED:'ホール観測',SESSION_PAUSED:'一時中断',SESSION_RESUMED:'再開',SESSION_CLOSED_PENDING:'終了申請',SESSION_CLOSED_CONFIRMED:'終了確定',BONUS_REVIEW_CONFIRMED:'当選契機確認'};
- const recent=ev.slice(-20).reverse();
- renderSessionHistory();
+ }
+ lastViewSignature=signature;stage23LastViewApi=api;stage23LastViewRevision=revision;
 }
-frame.addEventListener('load',()=>{sync();syncDataTabs();});
+frame.addEventListener('load',()=>{lastViewSignature='';stage23LastViewApi=null;stage23LastViewRevision=null;stage23SessionOptionsSignature=null;populateSessionSelect();sync();syncDataTabs();});
 syncCompletion();
-setInterval(()=>{sync();syncDataTabs();updateDirectButtons();},1200);
+// Refresh history when its tab becomes visible, not on every count in Play.
+const stage23HistoryPanel=document.getElementById('panel-history');
+if(typeof MutationObserver==='function'){
+ const observer=new MutationObserver(()=>{
+  if(!stage23HistoryVisible()){stage23HistoryRequestToken++;stage23HistoryDirty=true;}
+  syncDataTabs();
+ });
+ for(const key of ['play','guess','graph','history','settings']){
+  const panel=document.getElementById('panel-'+key);
+  if(panel)observer.observe(panel,{attributes:true,attributeFilter:['hidden']});
+ }
+}
+setInterval(()=>{if(!document.hidden){sync();syncDataTabs();updateDirectButtons();}},1200);
+// Stage23: resume visible presentation promptly without changing save or lease logic.
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){populateSessionSelect();sync();syncDataTabs();updateDirectButtons();}});
 })();
