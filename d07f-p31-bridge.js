@@ -736,10 +736,18 @@ createDialog.addEventListener('close',()=>{
  createDialog.style.removeProperty('top');
  createDialog.style.removeProperty('max-height');
 });
+// On iOS, moving the modal during the native tap can interrupt focus acquisition.
+createDialog.addEventListener('click',e=>{
+ const field=e.target.closest?.('#p8-create-number');
+ if(!field||!createDialog.open)return;
+ if(document.activeElement!==field)field.focus({preventScroll:true});
+ p8QueueDialogReveal();
+});
 createDialog.addEventListener('focusin',e=>{
  if(!e.target?.matches?.('input,select,textarea'))return;
  p8DialogSettle.forEach(clearTimeout);
- p8UpdateDialogViewport();
+ // Do not change dialog geometry synchronously during the native focus event.
+ p8QueueDialogReveal();
  p8DialogSettle=[120,350,650].map(ms=>setTimeout(p8UpdateDialogViewport,ms));
 });
 p8UpdateDialogViewport();
