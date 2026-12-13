@@ -696,8 +696,23 @@ createDialog.querySelector('#p8-create-save').addEventListener('click',async()=>
 });
 createDialog.addEventListener('cancel',e=>{if(directPending)e.preventDefault();});
 createDialog.addEventListener('close',()=>{document.activeElement?.blur?.();});
-// Keep the native modal inside Safari's actual visible viewport when its keyboard is open.
-// Avoid input.scrollIntoView(): on iOS it can scroll the outer page instead of the dialog.
+// Q15: reveal the focused field after each visual viewport geometry change.
+let p8DialogFrame=0,p8DialogSettle=[];
+function p8RevealDialogField(){
+ const target=document.activeElement;
+ if(!createDialog.open||!createDialog.contains(target)||!target.matches('input,select,textarea'))return;
+ const box=createDialog.getBoundingClientRect(),field=target.getBoundingClientRect();
+ const vv=window.visualViewport;
+ const top=Math.max(box.top+createDialog.clientTop,vv?.offsetTop??0)+12;
+ const bottom=Math.min(box.top+createDialog.clientTop+createDialog.clientHeight,(vv?.offsetTop??0)+(vv?.height??window.innerHeight))-12;
+ if(bottom<=top)return;
+ if(field.bottom>bottom)createDialog.scrollTop+=field.bottom-bottom;
+ else if(field.top<top)createDialog.scrollTop-=top-field.top;
+}
+function p8QueueDialogReveal(){
+ if(p8DialogFrame)cancelAnimationFrame(p8DialogFrame);
+ p8DialogFrame=requestAnimationFrame(()=>{p8DialogFrame=0;p8RevealDialogField();});
+}
 function p8UpdateDialogViewport(){
  const vv=window.visualViewport;
  const height=vv?.height;
@@ -708,27 +723,24 @@ function p8UpdateDialogViewport(){
  const top=Number.isFinite(vv?.offsetTop)?vv.offsetTop:0;
  const visibleHeight=Number.isFinite(height)&&height>0?height:window.innerHeight;
  createDialog.style.top=`${Math.round(top+visibleHeight/2)}px`;
- createDialog.style.maxHeight=`${Math.max(160,Math.floor(visibleHeight-24))}px`;
+ createDialog.style.maxHeight=`${Math.max(1,Math.floor(visibleHeight-24))}px`;
+ p8QueueDialogReveal();
 }
 window.visualViewport?.addEventListener('resize',p8UpdateDialogViewport);
 window.visualViewport?.addEventListener('scroll',p8UpdateDialogViewport);
 window.addEventListener('resize',p8UpdateDialogViewport);
 createDialog.addEventListener('close',()=>{
+ if(p8DialogFrame)cancelAnimationFrame(p8DialogFrame);
+ p8DialogFrame=0;
+ p8DialogSettle.forEach(clearTimeout);p8DialogSettle=[];
  createDialog.style.removeProperty('top');
  createDialog.style.removeProperty('max-height');
 });
 createDialog.addEventListener('focusin',e=>{
- const target=e.target;
- if(!target?.matches?.('input,select,textarea'))return;
- requestAnimationFrame(()=>{
-  p8UpdateDialogViewport();
-  // Only move the dialog's own scroll area, never the document underneath.
-  const dialogBox=createDialog.getBoundingClientRect();
-  const fieldBox=target.getBoundingClientRect();
-  const safeTop=dialogBox.top+16,safeBottom=dialogBox.bottom-72;
-  if(fieldBox.bottom>safeBottom)createDialog.scrollTop+=fieldBox.bottom-safeBottom;
-  else if(fieldBox.top<safeTop)createDialog.scrollTop-=safeTop-fieldBox.top;
- });
+ if(!e.target?.matches?.('input,select,textarea'))return;
+ p8DialogSettle.forEach(clearTimeout);
+ p8UpdateDialogViewport();
+ p8DialogSettle=[120,350,650].map(ms=>setTimeout(p8UpdateDialogViewport,ms));
 });
 p8UpdateDialogViewport();
 createDialog.querySelector('form').addEventListener('submit',e=>{if(directPending)e.preventDefault();});
